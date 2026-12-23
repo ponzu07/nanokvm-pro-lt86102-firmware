@@ -57,3 +57,33 @@ fn reconnects_when_the_monitor_is_replaced() {
     assert_eq!(board.outside.hpd_drops, 1, "{}", board.log());
     assert!(board.outside.hpd);
 }
+
+/// PCの再起動で信号が消えても、BIOSがモニターを見つけられるようにHPDを上げておく
+#[test]
+fn keeps_hpd_while_the_pc_reboots() {
+    let mut board = showing();
+    board.outside.signal = Signal::None;
+    board.run(60.0);
+    assert_eq!(board.outside.hpd_drops, 0, "{}", board.log());
+
+    board.outside.signal = Signal::Good;
+    board.run(1.0);
+    assert!(board.showing(), "{}", board.log());
+}
+
+/// PCの電源を入れたあとも、信号が来るまでHPDを上げておく
+#[test]
+fn keeps_hpd_after_the_pc_is_powered_on() {
+    let mut board = showing();
+    board.outside.signal = Signal::None;
+    board.outside.power = false;
+    board.run(30.0);
+    assert!(!board.outside.hpd, "{}", board.log());
+
+    board.outside.power = true;
+    board.run(1.0);
+    board.outside.hpd_drops = 0;
+    board.run(60.0);
+    assert!(board.outside.hpd, "{}", board.log());
+    assert_eq!(board.outside.hpd_drops, 0, "{}", board.log());
+}

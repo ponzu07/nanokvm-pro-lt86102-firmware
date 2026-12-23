@@ -15967,9 +15967,9 @@ l_6883:
         mov     dptr,#0x04eb
         mov     a,r7
         movx    @dptr,a
-        setb    c
-        subb    a,#0x00
-        jnc     l_6894                  ; 0=処理中なら何もしない
+        jz      l_6891                  ; 0=処理中なら何もしない
+        cjne    a,#0x03,l_6894          ; 3=クロックがない: 失敗に数えず、HPDを上げたまま待つ
+l_6891:
         ljmp    l_695b
 l_6894:
         movx    a,@dptr
@@ -16028,7 +16028,7 @@ l_68d0:
         inc     dptr
         movx    a,@dptr
         clr     c
-        subb    a,#0xc8                 ; 200回続いたら時間切れ。クロックがないときは1回が約22msなので約4.4秒
+        subb    a,#0xc8                 ; 200回続いたら時間切れ
         mov     a,r4
         subb    a,#0x00
         jnc     l_6908
