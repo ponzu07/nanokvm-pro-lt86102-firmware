@@ -1,0 +1,9 @@
+[package]
+name = "lt86102"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# エミュレーターを使うテストを短い時間で終わらせる
+[profile.dev]
+opt-level = 3
