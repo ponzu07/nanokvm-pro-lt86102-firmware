@@ -29,6 +29,8 @@ pub struct Outside {
     /// PCに見せているHPD(接続検知)
     pub hpd: bool,
     pub hpd_drops: usize,
+    /// EDIDを読めない間に、HPDを上げていたことがあるか
+    pub hpd_without_edid: bool,
     /// DDCで読んだEDIDのうち、FWがまだ受け取っていない分
     ddc: [VecDeque<u8>; 2],
     memory: Vec<u8>,
@@ -50,6 +52,7 @@ impl Board {
             monitors: [Some(edid(1)), Some(edid(2))],
             hpd: false,
             hpd_drops: 0,
+            hpd_without_edid: false,
             ddc: Default::default(),
             memory: vec![0; 0x10000],
         };
@@ -140,5 +143,8 @@ impl Bus for Outside {
             }
             _ => {}
         }
+        // 0xf045のビット5は、FWがポート2のEDIDを書く間だけ下げる
+        let edid_ready = self.memory[0xf045] & 0x20 != 0;
+        self.hpd_without_edid |= self.hpd && !edid_ready;
     }
 }

@@ -26,6 +26,7 @@ rx_wait_from  = 0x0b29   ; 同じく開始時刻(ポートごとに32bit)
 rx_step       = 0x0b39   ; rx_detectの段階
 rx_index      = 0x0b3d   ; rx_stageが次に見る番号
 rx_retry      = 0x0b3e   ; 信号待ちの失敗回数(ポートごとに16bit)
+rx_idle       = 0x0b3e   ; クロックがない状態の回数(16bit)。使っていないポート0のrx_retryを借りる
 
 ; レジスターバンク0の番地
 ar0 = 0x00
@@ -14184,8 +14185,7 @@ l_5cb1:
         lcall   f_a8f3
         mov     r7,#0x01
         lcall   f_a50b
-        clr     a
-        mov     r5,a
+        mov     r5,#0x01                ; EDIDを用意するまでHPDは下げておく。上げるのはrx_detectの段階1
         mov     r7,#0x04
         lcall   rx_hpd_gpio
         clr     a
@@ -14236,14 +14236,12 @@ l_5d1d:
         mov     dptr,#tx_source
         movx    a,@dptr
         mov     r7,a
-        clr     a
-        mov     r5,a
+        mov     r5,#0x01
         lcall   rx_hpd_gpio
         mov     dptr,#tx_source+1
         movx    a,@dptr
         mov     r7,a
-        clr     a
-        mov     r5,a
+        mov     r5,#0x01
         lcall   rx_hpd_gpio
         mov     dptr,#0x04e1
         movx    a,@dptr
@@ -15940,7 +15938,7 @@ l_6844:
         movx    @dptr,a
         mov     a,#0xc7
         add     a,r7
-        lcall   f_000e
+        lcall   rx_idle_rearm
         mov     r3,#0xff
         mov     r2,#>s_6d4f
         mov     r1,#<s_6d4f             ; "RX%bxStage=HL"
@@ -15968,9 +15966,9 @@ l_6883:
         mov     a,r7
         movx    @dptr,a
         jz      l_6891                  ; 0=処理中なら何もしない
-        cjne    a,#0x03,l_6894          ; 3=クロックがない: 失敗に数えず、HPDを上げたまま待つ
+        cjne    a,#0x03,l_6894          ; 3=クロックがない: 失敗には数えない
 l_6891:
-        ljmp    l_695b
+        ljmp    rx_idle_count
 l_6894:
         movx    a,@dptr
         xrl     a,#0x01
@@ -15978,7 +15976,7 @@ l_6894:
         mov     dptr,#0x04ea
         movx    a,@dptr
         mov     r7,a
-        lcall   rx_start_outputs
+        lcall   rx_idle_video
         mov     dptr,#0x04ea
         movx    a,@dptr
         mov     r7,a
@@ -36043,12 +36041,55 @@ t_ea42:
         .db     0xff,0xff,0xff,0x00,0xff,0xff,0xff,0x00,0xff,0xff,0xff,0x00,0x01,0x01,0x01,0x01
 t_ea62:
         .db     0x02,0x3a,0x80,0x18,0x71,0x38,0x2d,0x40,0x58,0x2c,0x45,0x00,0x72,0x10,0x53,0x00
-        .db     0x00,0x1e,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff
-        .db     0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff
-        .db     0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff
-        .db     0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff
-        .db     0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff
-        .db     0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff
-        .db     0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff
-        .db     0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff
-        .db     0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff
+        .db     0x00,0x1e
+
+; クロックがない状態が約30秒続いたら、1回だけHPDを下げて、PCにEDIDを読み直させる。
+; くり返すと、PCのBIOSがモニターを探す瞬間に当たりやすくなる。引数a=rx_detectの戻り値(0か3)。
+        .org    0xea80
+rx_idle_count:
+        jz      l_idle_end
+        mov     dptr,#rx_idle
+        movx    a,@dptr
+        cjne    a,#0x05,l_idle_inc      ; 5=つなぎ直した後
+        ret
+l_idle_inc:
+        inc     dptr
+        movx    a,@dptr
+        inc     a
+        movx    @dptr,a
+        jnz     l_idle_end
+        mov     dptr,#rx_idle
+        movx    a,@dptr
+        inc     a
+        movx    @dptr,a
+        cjne    a,#0x05,l_idle_end      ; 5×256回。1回は約22ms
+        ljmp    l_6908
+l_idle_end:
+        ret
+
+; HPDを下げ終わったときに呼ぶ。PCの電源が切れていれば、次の電源投入でまたつなぎ直せるようにする。
+rx_idle_rearm:
+        push    acc
+        lcall   rx_has_5v
+        mov     a,r7
+        jnz     l_rearm_end
+        lcall   rx_idle_clear
+l_rearm_end:
+        mov     dptr,#0x04ea
+        movx    a,@dptr
+        mov     r7,a
+        pop     acc
+        ljmp    f_000e
+
+; 映像を確定したときに呼ぶ。
+rx_idle_video:
+        lcall   rx_idle_clear
+        ljmp    rx_start_outputs
+
+rx_idle_clear:
+        clr     a
+        mov     dptr,#rx_idle
+        movx    @dptr,a
+        inc     dptr
+        movx    @dptr,a
+        ret
