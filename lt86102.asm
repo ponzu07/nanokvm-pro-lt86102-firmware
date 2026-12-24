@@ -27,6 +27,8 @@ rx_step       = 0x0b39   ; rx_detectの段階
 rx_index      = 0x0b3d   ; rx_stageが次に見る番号
 rx_retry      = 0x0b3e   ; 信号待ちの失敗回数(ポートごとに16bit)
 rx_idle       = 0x0b3e   ; クロックがない状態の回数(16bit)。使っていないポート0のrx_retryを借りる
+low_from      = 0x0b40   ; 解像度が低くなった時刻(tickの上から2バイト目、約16秒単位)。同じくポート1
+low_done      = 0x0b41   ; 解像度が低いためにつなぎ直したら1
 
 ; レジスターバンク0の番地
 ar0 = 0x00
@@ -441,7 +443,7 @@ l_022a:
         mov     dptr,#0x04f9
         movx    a,@dptr
         mov     r5,a
-        lcall   edid_write
+        lcall   edid_limit
         ljmp    l_03a9
 l_026d:
         mov     dptr,#0x04f6            ; 段階1: HPDを上げて接続を見せる
@@ -15918,7 +15920,7 @@ rx_stage:
         xrl     a,#0x02
         jnz     l_686d                  ; 状態2(HPDを下げている)以外なら次へ
         mov     r5,a
-        lcall   rx_hpd_low              ; 2秒待ち終わるまではここで戻る
+        lcall   rx_hpd_low              ; 待ち終わるまではここで戻る
         mov     a,r7
         jnz     l_6844
         ljmp    l_695b
@@ -16087,7 +16089,7 @@ l_6941:
         mov     dph,a
         movx    a,@dptr
         cjne    a,#0x03,l_695b          ; 状態3(映像あり)なら消失を見張る
-        lcall   rx_check_loss
+        lcall   rx_watch_mode
         mov     r7,#0x01
         lcall   f_cb1d
 l_695b:
@@ -19051,8 +19053,8 @@ rx_hpd_low_start:
         mov     r7,a
         mov     r5,#0x01
 
-; HPDを下げて2秒待つ。引数r7=ポート、r5=1で最初から。待ち終わるとr7=1を返す。
-; この2秒の間にPCのBIOSがモニターを探すと、見つけられずに画面を出さない。
+; HPDを下げて0.5秒待つ。引数r7=ポート、r5=1で最初から。待ち終わるとr7=1を返す。
+; この間にPCのBIOSがモニターを探すと、見つけられずに画面を出さない。
         .org    0x7cbb
 rx_hpd_low:
         mov     dptr,#0x04fb
@@ -19191,10 +19193,10 @@ l_7d32:
         clr     a
         addc    a,#>hpd_low_wait
         mov     dph,a
-        mov     a,#0x1f                 ; 0x1f40=8000カウント=2秒
+        mov     a,#0x07                 ; 0x07d0=2000カウント=0.5秒。長いと、その間にEDIDを読んだPCが失敗する
         movx    @dptr,a
         inc     dptr
-        mov     a,#0x40
+        mov     a,#0xd0
         movx    @dptr,a
         mov     a,#<hpd_low_step
         add     a,r7
@@ -36043,14 +36045,14 @@ t_ea62:
         .db     0x02,0x3a,0x80,0x18,0x71,0x38,0x2d,0x40,0x58,0x2c,0x45,0x00,0x72,0x10,0x53,0x00
         .db     0x00,0x1e
 
-; クロックがない状態が約30秒続いたら、1回だけHPDを下げて、PCにEDIDを読み直させる。
+; 電源を入れてから映像が一度も出ず、クロックがない状態が約60秒続いたら、1回だけHPDを下げて、PCにEDIDを読み直させる。
 ; くり返すと、PCのBIOSがモニターを探す瞬間に当たりやすくなる。引数a=rx_detectの戻り値(0か3)。
         .org    0xea80
 rx_idle_count:
         jz      l_idle_end
         mov     dptr,#rx_idle
         movx    a,@dptr
-        cjne    a,#0x05,l_idle_inc      ; 5=つなぎ直した後
+        cjne    a,#0x0b,l_idle_inc      ; 0x0b=もうつなぎ直さない
         ret
 l_idle_inc:
         inc     dptr
@@ -36062,7 +36064,7 @@ l_idle_inc:
         movx    a,@dptr
         inc     a
         movx    @dptr,a
-        cjne    a,#0x05,l_idle_end      ; 5×256回。1回は約22ms
+        cjne    a,#0x0b,l_idle_end      ; 11×256回。1回は約22ms
         ljmp    l_6908
 l_idle_end:
         ret
@@ -36073,7 +36075,12 @@ rx_idle_rearm:
         lcall   rx_has_5v
         mov     a,r7
         jnz     l_rearm_end
-        lcall   rx_idle_clear
+        mov     dptr,#rx_idle
+        movx    @dptr,a
+        inc     dptr
+        movx    @dptr,a
+        mov     dptr,#low_done
+        movx    @dptr,a
 l_rearm_end:
         mov     dptr,#0x04ea
         movx    a,@dptr
@@ -36081,15 +36088,212 @@ l_rearm_end:
         pop     acc
         ljmp    f_000e
 
-; 映像を確定したときに呼ぶ。
+; 映像を確定したときに呼ぶ。このあと信号が消えるのは画面の休止か再起動なので、つなぎ直さない。
 rx_idle_video:
-        lcall   rx_idle_clear
+        mov     dptr,#rx_idle
+        mov     a,#0x0b
+        movx    @dptr,a
+        lcall   low_restart
         ljmp    rx_start_outputs
 
-rx_idle_clear:
+low_restart:
+        mov     dptr,#tick+1
+        movx    a,@dptr
+        mov     dptr,#low_from
+        movx    @dptr,a
+        ret
+
+; 映像がある間に呼ぶ。EDIDを読めなかったPCは1024x768などを出し続けるので、約3分続いたら1回だけつなぎ直す。
+rx_watch_mode:
+        lcall   rx_check_loss
+        mov     dptr,#0x04ea
+        movx    a,@dptr
+        add     a,#<rx_state
+        mov     dpl,a
         clr     a
-        mov     dptr,#rx_idle
+        addc    a,#>rx_state
+        mov     dph,a
+        movx    a,@dptr
+        cjne    a,#0x03,l_watch_end
+        mov     dptr,#0xe696            ; 出力1の有効ライン数
+        movx    a,@dptr
+        mov     r6,a
+        inc     dptr
+        movx    a,@dptr
+        orl     a,r6
+        jz      l_watch_end             ; まだ測れていない
+        mov     a,r6
+        anl     a,#0xfc
+        jz      l_watch_low             ; 1024ライン未満
+        clr     a
+        mov     dptr,#low_done
+        movx    @dptr,a
+        sjmp    low_restart
+l_watch_low:
+        mov     dptr,#low_done
+        movx    a,@dptr
+        jnz     l_watch_end
+        mov     dptr,#low_from
+        movx    a,@dptr
+        mov     r6,a
+        mov     dptr,#tick+1
+        movx    a,@dptr
+        clr     c
+        subb    a,r6
+        clr     c
+        subb    a,#0x0b
+        jc      l_watch_end
+        mov     dptr,#low_done
+        mov     a,#0x01
+        movx    @dptr,a
+        ljmp    l_6908
+l_watch_end:
+        ret
+
+; KVMが取り込めないモードを、PCに見せるEDIDから外してから書く。引数はedid_writeと同じ。
+; 外すのは、ピクセルクロックが約250MHz以上の詳細タイミングと、100Hz以上のVIC。
+; 1つ目の詳細タイミングは必須なので、モニターの推奨が高リフレッシュレートなら外せない。
+edid_limit:
+        push    ar7
+        push    ar5
+        push    ar3
+        push    ar2
+        push    ar1
+        mov     r0,#72
+        lcall   edid_limit_dtds
+        lcall   edid_checksum
+        mov     r0,#126
+        lcall   edid_at
+        jz      l_limit_end             ; 拡張ブロックなし
+        mov     a,r1
+        add     a,#0x80
+        mov     r1,a
+        clr     a
+        addc    a,r2
+        mov     r2,a
+        mov     r0,#0
+        lcall   edid_at
+        cjne    a,#0x02,l_limit_end     ; CTA-861以外は触らない
+        mov     r0,#2
+        lcall   edid_at
+        mov     r7,a                    ; 詳細タイミングの始まり
+        jz      l_limit_sum
+        mov     r0,a
+        lcall   edid_limit_dtds
+        mov     r0,#4
+l_limit_block:
+        mov     a,r0
+        clr     c
+        subb    a,r7
+        jnc     l_limit_sum
+        lcall   edid_at
+        mov     r5,a
+        anl     a,#0x1f
+        mov     r6,a                    ; 中身の長さ
+        inc     r0
+        jz      l_limit_block
+        mov     a,r5
+        anl     a,#0xe0
+        cjne    a,#0x40,l_limit_skip    ; 映像のブロックだけを見る
+l_limit_vic:
+        lcall   edid_at
+        lcall   vic_is_fast
+        jnc     l_limit_next
+        mov     a,#0x10                 ; 1080p60に置き換える
+        movx    @dptr,a
+l_limit_next:
+        inc     r0
+        djnz    r6,l_limit_vic
+        sjmp    l_limit_block
+l_limit_skip:
+        mov     a,r0
+        add     a,r6
+        mov     r0,a
+        sjmp    l_limit_block
+l_limit_sum:
+        lcall   edid_checksum
+l_limit_end:
+        pop     ar1
+        pop     ar2
+        pop     ar3
+        pop     ar5
+        pop     ar7
+        ljmp    edid_write
+
+; VICが40〜59、63、64ならキャリーを立てる。
+vic_is_fast:
+        anl     a,#0x7f
+        cjne    a,#63,l_vic_64
+        setb    c
+        ret
+l_vic_64:
+        cjne    a,#64,l_vic_range
+        setb    c
+        ret
+l_vic_range:
+        clr     c
+        subb    a,#40
+        jc      l_vic_no
+        subb    a,#20
+        ret
+l_vic_no:
+        clr     c
+        ret
+
+; ブロックr2:r1のr0バイト目を読む。dptrはその番地になる。
+edid_at:
+        mov     a,r1
+        add     a,r0
+        mov     dpl,a
+        clr     a
+        addc    a,r2
+        mov     dph,a
+        movx    a,@dptr
+        ret
+
+; r0バイト目から後ろの詳細タイミングを調べ、速すぎるものを空の記述子に変える。
+edid_limit_dtds:
+        mov     a,r0
+        clr     c
+        subb    a,#109
+        jnc     l_dtds_end
+        inc     r0
+        lcall   edid_at
+        dec     r0
+        clr     c
+        subb    a,#0x62                 ; 0x6200×10kHz=約250MHz
+        jc      l_dtds_next
+        lcall   edid_at
+        mov     r6,#18
+l_dtds_clear:
+        clr     a
+        cjne    r6,#15,l_dtds_store
+        mov     a,#0x10                 ; 4バイト目の0x10が、空の記述子を表す
+l_dtds_store:
         movx    @dptr,a
         inc     dptr
+        djnz    r6,l_dtds_clear
+l_dtds_next:
+        mov     a,r0
+        add     a,#18
+        mov     r0,a
+        sjmp    edid_limit_dtds
+l_dtds_end:
+        ret
+
+edid_checksum:
+        mov     r0,#0
+        lcall   edid_at
+        mov     r5,#0
+        mov     r6,#127
+l_sum_next:
+        movx    a,@dptr
+        add     a,r5
+        mov     r5,a
+        inc     dptr
+        djnz    r6,l_sum_next
+        clr     c
+        clr     a
+        subb    a,r5
         movx    @dptr,a
         ret

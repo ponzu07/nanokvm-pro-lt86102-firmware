@@ -31,6 +31,10 @@ pub struct Outside {
     pub hpd_drops: usize,
     /// EDIDを読めない間に、HPDを上げていたことがあるか
     pub hpd_without_edid: bool,
+    /// PCに見せているEDID
+    pub shown_edid: Vec<u8>,
+    /// PCの映像の有効ライン数
+    pub lines: u16,
     /// DDCで読んだEDIDのうち、FWがまだ受け取っていない分
     ddc: [VecDeque<u8>; 2],
     memory: Vec<u8>,
@@ -53,6 +57,8 @@ impl Board {
             hpd: false,
             hpd_drops: 0,
             hpd_without_edid: false,
+            shown_edid: Vec::new(),
+            lines: 1440,
             ddc: Default::default(),
             memory: vec![0; 0x10000],
         };
@@ -118,6 +124,8 @@ impl Bus for Outside {
             0xe5b9 => bit(6, monitor0) | bit(2, monitor1),
             0xe5af => bit(0, monitor0) | bit(4, monitor1),
             0xeb30 | 0xee30 => 1, // DDCの読み出しが終わった
+            0xe696 => self.lines.to_be_bytes()[0],
+            0xe697 => self.lines.to_be_bytes()[1],
             0xebe0 => self.ddc[0].pop_front().unwrap_or(0),
             0xeee0 => self.ddc[1].pop_front().unwrap_or(0),
             // 受信回路は2組あり、どちらを使うかはFWの設定で決まる
@@ -134,6 +142,8 @@ impl Bus for Outside {
     fn write(&mut self, address: u16, value: u8) {
         self.memory[usize::from(address)] = value;
         match address {
+            0xf045 if value & 0x20 == 0 => self.shown_edid.clear(),
+            0xf094 => self.shown_edid.push(value),
             0xeb9f if value == 0x9c => self.read_ddc(0),
             0xee9f if value == 0x9c => self.read_ddc(1),
             0xe3b8 if value & 0x08 != 0 => {
